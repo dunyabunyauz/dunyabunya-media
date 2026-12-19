@@ -1,5 +1,13 @@
-"""aiogram bot: mobilograflardan video qabul qiladi, zapasni sanaydi,
-admin uchun panel beradi (bugun qaysi videoni qo'yish)."""
+"""aiogram bot — dunyabunya media.
+
+Ishlash tartibi (guruhда, bitta "Tayyor videolar" topicда):
+  1. Mobilograf tayyor videoni tashlaydi -> bot uni zapasга oladi, R2'ga saqlaydi,
+     video ostiga holat xabarini yozadi.
+  2. Kimdir o'sha videoга reply qilib vaqt yozadi (masalan "20:00" yoki "21.12 21:30").
+  3. Bot ADMINдан tasdiq so'raydi: "🕒 20:00 da qo'yilsinmi? [✅ Ha] [❌ Yo'q]".
+  4. Admin ✅ bossa -> o'sha vaqtda avtomatik barcha platformaga joylaydi, "✅ Joylandi".
+     ❌ bossa -> bekor, zapasга qaytadi.
+"""
 import logging
 import uuid
 from datetime import datetime
@@ -9,13 +17,12 @@ from aiogram.filters import Command, CommandStart
 from aiogram.types import (CallbackQuery, InlineKeyboardButton,
                            InlineKeyboardMarkup, Message)
 
-from . import config, poster, reports, storage
+from . import config, reports, storage, timeparse
 
 log = logging.getLogger("bot")
 router = Router()
 
-# Telegram Bot API faqat 20MB gacha fayl yuklab olishga ruxsat beradi.
-TG_DOWNLOAD_LIMIT = 20 * 1024 * 1024
+TG_DOWNLOAD_LIMIT = 20 * 1024 * 1024  # Bot API 20MB gacha yuklab oladi
 
 
 def _is_admin(user_id: int) -> bool:
@@ -28,7 +35,29 @@ def _short_id() -> str:
 
 def _uploader(msg: Message) -> str:
     u = msg.from_user
-    return u.full_name + (f" (@{u.username})" if u.username else "")
+    return (u.full_name or "") + (f" (@{u.username})" if u.username else "")
+
+
+def _confirm_kb(vid: str, link: str | None = None) -> InlineKeyboardMarkup:
+    rows = []
+    if link:
+        rows.append([InlineKeyboardButton(text="🎬 Videoni ko'rish", url=link)])
+    rows.append([
+        InlineKeyboardButton(text="✅ Ha", callback_data=f"ok:{vid}"),
+        InlineKeyboardButton(text="❌ Yo'q", callback_data=f"no:{vid}"),
+    ])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def _msg_link(chat_id, message_id, thread_id=None) -> str | None:
+    """Guruhдаги videoга havola (a'zolar uchun ochiladi)."""
+    cid = str(chat_id)
+    if cid.startswith("-100"):
+        internal = cid[4:]
+        if thread_id:
+            return f"https://t.me/c/{internal}/{thread_id}/{message_id}"
+        return f"https://t.me/c/{internal}/{message_id}"
+    return None
 
 
 # ---------------- VIDEO QABUL ----------------
@@ -42,7 +71,6 @@ async def on_video(message: Message, bot: Bot):
     public_url = None
     telegram_only = False
 
-    # 20MB gacha bo'lsa R2'ga yuklaymiz (IG/FB/YT uchun kerak)
     if video.file_size and video.file_size <= TG_DOWNLOAD_LIMIT:
         try:
             tg_file = await bot.get_file(video.file_id)
@@ -52,7 +80,14 @@ async def on_video(message: Message, bot: Bot):
             log.exception("R2'ga yuklashda xato")
             telegram_only = True
     else:
-        telegram_only = True  # 20MB dan katta — faqat Telegram kanalga chiqadi
+        telegram_only = True
+
+    # Video ostiga holat xabari
+    note = "\n⚠️ 20MB dan katta — faqat Telegram kanalga chiqadi." if telegram_only else ""
+    status = await message.reply(
+        f"📥 Zapasга qo'shildi.\nVaqt berish uchun shu videoга <b>reply</b> qilib vaqt yozing "
+        f"(masalan <code>20:00</code> yoki <code>21.12 21:30</code>).{note}"
+    )
 
     record = {
         "id": vid,
@@ -65,129 +100,152 @@ async def on_video(message: Message, bot: Bot):
         "montaj": True,
         "uploaded_by": _uploader(message),
         "uploaded_at": datetime.now(config.TZ).isoformat(),
-        "scheduled_date": None,
-        "slot": None,
+        "chat_id": message.chat.id,
+        "message_id": message.message_id,
+        "thread_id": message.message_thread_id,
+        "status_msg_id": status.message_id,
+        "scheduled_at": None,
         "posted_at": None,
         "results": {},
     }
 
     def _add(s):
         s["videos"][vid] = record
-        return sum(1 for v in s["videos"].values() if v.get("status") == "reserve")
-    reserve_count = await storage.mutate(_add)
-
-    note = ""
-    if telegram_only:
-        note = "\n⚠️ Video 20MB dan katta — hozircha faqat Telegram kanalga chiqadi (IG/FB/YT uchun kichikroq yuboring)."
-    await message.reply(
-        f"✅ Qabul qilindi! Zapasda endi <b>{reserve_count}</b> ta video.{note}\n"
-        f"Admin /panel orqali bugungi postni tanlaydi."
-    )
+    await storage.mutate(_add)
 
 
-# ---------------- ADMIN: PANEL ----------------
+# ---------------- VAQT BERISH (reply) ----------------
 
-def _reserve_keyboard(state: dict) -> InlineKeyboardMarkup:
-    rows = []
-    reserve = [(vid, v) for vid, v in state["videos"].items() if v.get("status") == "reserve"]
-    reserve.sort(key=lambda x: x[1].get("uploaded_at", ""))
-    for vid, v in reserve[:20]:
-        label = (v.get("caption") or v.get("uploaded_by") or vid)[:30]
-        flag = "📹" if v.get("telegram_only") else "🎬"
-        rows.append([InlineKeyboardButton(text=f"{flag} {label}", callback_data=f"pick:{vid}")])
-    rows.append([InlineKeyboardButton(text="🔄 Yangilash", callback_data="refresh")])
-    return InlineKeyboardMarkup(inline_keyboard=rows)
-
-
-@router.message(CommandStart())
-async def cmd_start(message: Message):
-    if not _is_admin(message.from_user.id):
-        await message.answer("Salom! Tayyor videolaringizni shu yerga tashlang — zapasga qo'shiladi.")
-        return
-    await _send_panel(message)
-
-
-@router.message(Command("panel"))
-async def cmd_panel(message: Message):
-    if not _is_admin(message.from_user.id):
-        return
-    await _send_panel(message)
-
-
-@router.message(Command("hisobot"))
-async def cmd_report(message: Message):
-    if not _is_admin(message.from_user.id):
-        return
-    await message.answer(await reports.build_daily())
-
-
-async def _send_panel(message: Message):
+@router.message(F.reply_to_message & F.text)
+async def on_reply_time(message: Message, bot: Bot):
+    reply_id = message.reply_to_message.message_id
     state = await storage.get_state()
-    text = await reports.build_daily()
-    text += "\n\n👇 Bugun qaysi videoni joylaymiz? Tanlang:"
-    await message.answer(text, reply_markup=_reserve_keyboard(state))
-
-
-@router.callback_query(F.data == "refresh")
-async def cb_refresh(cq: CallbackQuery):
-    state = await storage.get_state()
-    text = await reports.build_daily()
-    text += "\n\n👇 Bugun qaysi videoni joylaymiz? Tanlang:"
-    try:
-        await cq.message.edit_text(text, reply_markup=_reserve_keyboard(state))
-    except Exception:
-        pass
-    await cq.answer()
-
-
-@router.callback_query(F.data.startswith("pick:"))
-async def cb_pick(cq: CallbackQuery):
-    vid = cq.data.split(":", 1)[1]
-    state = await storage.get_state()
-    v = state["videos"].get(vid)
-    if not v:
-        await cq.answer("Video topilmadi", show_alert=True)
+    target = None
+    for v in state["videos"].values():
+        if v.get("message_id") == reply_id or v.get("status_msg_id") == reply_id:
+            target = v
+            break
+    if not target:
         return
-    rows = [[InlineKeyboardButton(text=f"🕒 {slot} da", callback_data=f"slot:{vid}:{slot}")]
-            for slot in config.POST_TIMES]
-    rows.append([InlineKeyboardButton(text="⚡ Hoziroq joylash", callback_data=f"now:{vid}")])
-    rows.append([InlineKeyboardButton(text="⬅️ Orqaga", callback_data="refresh")])
-    cap = (v.get("caption") or v.get("uploaded_by") or vid)[:60]
-    await cq.message.edit_text(
-        f"Tanlangan: <b>{cap}</b>\n\nQachon joylaymiz?",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
-    )
-    await cq.answer()
 
+    dt = timeparse.parse_schedule(message.text, datetime.now(config.TZ))
+    if not dt:
+        await message.reply("⏰ Vaqtni tushunmadim. Masalan: <code>20:00</code> yoki <code>21.12 21:30</code>")
+        return
 
-@router.callback_query(F.data.startswith("slot:"))
-async def cb_slot(cq: CallbackQuery):
-    _, vid, slot = cq.data.split(":", 2)
-    today = datetime.now(config.TZ).strftime("%Y-%m-%d")
+    vid = target["id"]
+    time_str = dt.strftime("%d.%m %H:%M")
+    link = _msg_link(target["chat_id"], target["message_id"], target.get("thread_id"))
+
+    # Adminlarга lichkaga tasdiq so'rovi (video havolasi bilan)
+    confirm_refs = []
+    text = (f"📹 Video tasdiqга:\n"
+            f"👤 {target.get('uploaded_by') or '—'}\n"
+            f"🕒 <b>{time_str}</b> da qo'yilmoqchi.\n\n"
+            f"Qo'yilsinmi? (bosmasangiz qo'yilmaydi)")
+    for admin_id in config.ADMIN_IDS:
+        try:
+            m = await bot.send_message(admin_id, text, reply_markup=_confirm_kb(vid, link))
+            confirm_refs.append({"chat_id": m.chat.id, "message_id": m.message_id})
+        except Exception:
+            log.warning("Admin %s lichkasiga yuborilmadi (botга /start bosmagan bo'lishi mumkin)", admin_id)
 
     def _sched(s):
         v = s["videos"].get(vid)
         if v:
-            v["status"] = "scheduled"
-            v["scheduled_date"] = today
-            v["slot"] = slot
-            return True
-        return False
-    ok = await storage.mutate(_sched)
-    if ok:
-        await cq.message.edit_text(f"✅ Rejalashtirildi: bugun soat <b>{slot}</b> da avtomatik chiqadi.")
+            v["scheduled_at"] = dt.isoformat()
+            v["status"] = "pending"
+            v["confirm_refs"] = confirm_refs
+    await storage.mutate(_sched)
+
+    # Guruhдаги holat xabari
+    if confirm_refs:
+        try:
+            await bot.edit_message_text(chat_id=target["chat_id"], message_id=target["status_msg_id"],
+                                        text=f"🕒 <b>{time_str}</b> — adminга tasdiqга yuborildi.")
+        except Exception:
+            pass
     else:
-        await cq.answer("Xato", show_alert=True)
-    await cq.answer()
+        # Lichka yopiq bo'lsa, shu yerда tasdiq so'raymiz
+        try:
+            await bot.edit_message_text(chat_id=target["chat_id"], message_id=target["status_msg_id"],
+                                        text=f"🕒 <b>{time_str}</b> da qo'yilsinmi?", reply_markup=_confirm_kb(vid))
+        except Exception:
+            pass
 
 
-@router.callback_query(F.data.startswith("now:"))
-async def cb_now(cq: CallbackQuery, bot: Bot):
-    vid = cq.data.split(":", 1)[1]
-    await cq.message.edit_text("⏳ Joylanyapti... (bir necha daqiqa olishi mumkin)")
-    res = await poster.publish_video(bot, vid)
-    await cq.message.answer(f"📤 Natija:\n{poster.summarize(res['results'])}")
-    await cq.answer()
+# ---------------- TASDIQ ----------------
+
+async def _finish_confirm(bot: Bot, vid: str, approved: bool, cq: CallbackQuery):
+    state = await storage.get_state()
+    v = state["videos"].get(vid)
+    if not v:
+        await cq.answer("Topilmadi", show_alert=True)
+        return
+    time_str = ""
+    if v.get("scheduled_at"):
+        try:
+            time_str = datetime.fromisoformat(v["scheduled_at"]).strftime("%d.%m %H:%M")
+        except Exception:
+            pass
+
+    def _apply(s):
+        vv = s["videos"].get(vid)
+        if vv:
+            if approved:
+                vv["status"] = "scheduled"
+            else:
+                vv["status"] = "reserve"
+                vv["scheduled_at"] = None
+    await storage.mutate(_apply)
+
+    private_text = (f"✅ Tasdiqlandi — {time_str} da chiqadi." if approved
+                    else "❌ Bekor qilindi. Video zapasда qoldi.")
+    group_text = (f"✅ Tasdiqlandi — <b>{time_str}</b> da chiqadi." if approved
+                  else "❌ Bekor qilindi. Zapasда qoldi.")
+    for ref in v.get("confirm_refs", []):
+        try:
+            await bot.edit_message_text(chat_id=ref["chat_id"], message_id=ref["message_id"], text=private_text)
+        except Exception:
+            pass
+    if v.get("status_msg_id") and v.get("chat_id"):
+        try:
+            await bot.edit_message_text(chat_id=v["chat_id"], message_id=v["status_msg_id"], text=group_text)
+        except Exception:
+            pass
+    await cq.answer("Tasdiqlandi ✅" if approved else "Bekor qilindi")
+
+
+@router.callback_query(F.data.startswith("ok:"))
+async def cb_ok(cq: CallbackQuery, bot: Bot):
+    if not _is_admin(cq.from_user.id):
+        await cq.answer("Faqat admin tasdiqlaydi", show_alert=True)
+        return
+    await _finish_confirm(bot, cq.data.split(":", 1)[1], True, cq)
+
+
+@router.callback_query(F.data.startswith("no:"))
+async def cb_no(cq: CallbackQuery, bot: Bot):
+    if not _is_admin(cq.from_user.id):
+        await cq.answer("Faqat admin", show_alert=True)
+        return
+    await _finish_confirm(bot, cq.data.split(":", 1)[1], False, cq)
+
+
+# ---------------- ADMIN buyruqlar ----------------
+
+@router.message(CommandStart())
+async def cmd_start(message: Message):
+    if _is_admin(message.from_user.id):
+        await message.answer(await reports.build_daily())
+    else:
+        await message.answer("Salom! Tayyor videolarni shu yerга tashlang — zapasга qo'shiladi.")
+
+
+@router.message(Command("hisobot"))
+async def cmd_report(message: Message):
+    if _is_admin(message.from_user.id):
+        await message.answer(await reports.build_daily())
 
 
 def build_dispatcher() -> Dispatcher:
