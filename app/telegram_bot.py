@@ -1,19 +1,21 @@
 """aiogram bot — dunyabunya media.
 
-Ishlash tartibi (guruhда, bitta "Tayyor videolar" topicда):
-  1. Mobilograf tayyor videoni tashlaydi -> bot uni zapasга oladi, R2'ga saqlaydi,
-     video ostiga holat xabarini yozadi.
-  2. Kimdir o'sha videoга reply qilib vaqt yozadi (masalan "20:00" yoki "21.12 21:30").
-  3. Bot ADMINдан tasdiq so'raydi: "🕒 20:00 da qo'yilsinmi? [✅ Ha] [❌ Yo'q]".
-  4. Admin ✅ bossa -> o'sha vaqtda avtomatik barcha platformaga joylaydi, "✅ Joylandi".
-     ❌ bossa -> bekor, zapasга qaytadi.
+Ishlash tartibi (guruhда, "Tayyor videolar" topicда):
+  1. Mobilograf tayyor videoni tashlaydi -> bot qabul qiladi, R2'ga saqlaydi.
+  2. Bot ketma-ket so'raydi: OPISANIYA (tavsif) -> OBLOZHKA (cover, /skip bilan o'tkazsa bo'ladi).
+  3. Video zapasга tushadi. Kimdir unga reply qilib VAQT yozadi (masalan "20:00").
+  4. Bot ADMIN lichkasiga tasdiq so'rovi yuboradi (video havolasi + [✅ Ha][❌ Yo'q]).
+  5. Admin ✅ bossa -> o'sha vaqtda avtomatik barcha platformaga joylaydi. Bosmasa -> qo'yilmaydi.
 """
 import logging
 import uuid
 from datetime import datetime
 
 from aiogram import Bot, Dispatcher, F, Router
-from aiogram.filters import Command, CommandStart
+from aiogram.filters import Command, CommandStart, StateFilter
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
+from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import (CallbackQuery, InlineKeyboardButton,
                            InlineKeyboardMarkup, Message)
 
@@ -22,7 +24,13 @@ from . import config, reports, storage, timeparse
 log = logging.getLogger("bot")
 router = Router()
 
-TG_DOWNLOAD_LIMIT = 20 * 1024 * 1024  # Bot API 20MB gacha yuklab oladi
+TG_DOWNLOAD_LIMIT = 20 * 1024 * 1024
+COVER_LIMIT = 15 * 1024 * 1024
+
+
+class UploadFlow(StatesGroup):
+    caption = State()
+    cover = State()
 
 
 def _is_admin(user_id: int) -> bool:
@@ -50,7 +58,6 @@ def _confirm_kb(vid: str, link: str | None = None) -> InlineKeyboardMarkup:
 
 
 def _msg_link(chat_id, message_id, thread_id=None) -> str | None:
-    """Guruhдаги videoга havola (a'zolar uchun ochiladi)."""
     cid = str(chat_id)
     if cid.startswith("-100"):
         internal = cid[4:]
@@ -60,10 +67,10 @@ def _msg_link(chat_id, message_id, thread_id=None) -> str | None:
     return None
 
 
-# ---------------- VIDEO QABUL ----------------
+# ---------------- 1) VIDEO QABUL ----------------
 
 @router.message(F.video)
-async def on_video(message: Message, bot: Bot):
+async def on_video(message: Message, bot: Bot, state: FSMContext):
     video = message.video
     vid = _short_id()
     today = datetime.now(config.TZ).strftime("%Y-%m-%d")
@@ -82,28 +89,22 @@ async def on_video(message: Message, bot: Bot):
     else:
         telegram_only = True
 
-    # Video ostiga holat xabari
-    note = "\n⚠️ 20MB dan katta — faqat Telegram kanalga chiqadi." if telegram_only else ""
-    status = await message.reply(
-        f"📥 Zapasга qo'shildi.\nVaqt berish uchun shu videoга <b>reply</b> qilib vaqt yozing "
-        f"(masalan <code>20:00</code> yoki <code>21.12 21:30</code>).{note}"
-    )
-
     record = {
         "id": vid,
         "r2_key": r2_key if public_url else None,
         "public_url": public_url,
         "telegram_file_id": video.file_id,
         "telegram_only": telegram_only,
-        "caption": message.caption or "",
+        "caption": "",
+        "cover_key": None,
+        "cover_url": None,
         "status": "reserve",
-        "montaj": True,
         "uploaded_by": _uploader(message),
         "uploaded_at": datetime.now(config.TZ).isoformat(),
         "chat_id": message.chat.id,
         "message_id": message.message_id,
         "thread_id": message.message_thread_id,
-        "status_msg_id": status.message_id,
+        "status_msg_id": None,
         "scheduled_at": None,
         "posted_at": None,
         "results": {},
@@ -113,10 +114,88 @@ async def on_video(message: Message, bot: Bot):
         s["videos"][vid] = record
     await storage.mutate(_add)
 
+    note = "\n⚠️ 20MB dan katta — faqat Telegram kanalга chiqadi." if telegram_only else ""
+    await state.set_state(UploadFlow.caption)
+    await state.update_data(vid=vid)
+    await message.reply(f"📥 Video qabul qilindi.{note}\n\n📝 Endi <b>opisaniya (tavsif)</b> yozing:")
 
-# ---------------- VAQT BERISH (reply) ----------------
 
-@router.message(F.reply_to_message & F.text)
+# ---------------- 2) OPISANIYA ----------------
+
+@router.message(UploadFlow.caption, F.text & ~F.text.startswith("/"))
+async def on_caption(message: Message, state: FSMContext):
+    data = await state.get_data()
+    vid = data.get("vid")
+
+    def _cap(s):
+        v = s["videos"].get(vid)
+        if v:
+            v["caption"] = message.text
+    await storage.mutate(_cap)
+    await state.set_state(UploadFlow.cover)
+    await message.reply("🖼 Endi <b>oblozhka (cover rasm)</b> tashlang.\nYoki /skip bosing — oblozhkasiz davom etadi.")
+
+
+# ---------------- 3) OBLOZHKA ----------------
+
+@router.message(UploadFlow.cover, F.photo)
+async def on_cover(message: Message, bot: Bot, state: FSMContext):
+    data = await state.get_data()
+    vid = data.get("vid")
+    photo = message.photo[-1]  # eng katta o'lcham
+    cover_key = f"covers/{vid}.jpg"
+    cover_url = None
+    if not photo.file_size or photo.file_size <= COVER_LIMIT:
+        try:
+            tg_file = await bot.get_file(photo.file_id)
+            buf = await bot.download_file(tg_file.file_path)
+            cover_url = await storage.upload_bytes(cover_key, buf.read(), "image/jpeg")
+        except Exception:
+            log.exception("Oblozhka yuklanmadi")
+
+    def _cov(s):
+        v = s["videos"].get(vid)
+        if v and cover_url:
+            v["cover_key"] = cover_key
+            v["cover_url"] = cover_url
+    await storage.mutate(_cov)
+    await state.clear()
+    await _finish_upload(bot, vid)
+
+
+@router.message(UploadFlow.cover, Command("skip"))
+async def on_cover_skip(message: Message, bot: Bot, state: FSMContext):
+    data = await state.get_data()
+    vid = data.get("vid")
+    await state.clear()
+    await _finish_upload(bot, vid)
+
+
+async def _finish_upload(bot: Bot, vid: str):
+    """Opisaniya/oblozhka tugadi -> video ostiga 'zapasда' holat xabari."""
+    state = await storage.get_state()
+    v = state["videos"].get(vid)
+    if not v:
+        return
+    try:
+        sent = await bot.send_message(
+            v["chat_id"],
+            "📦 Zapasда. Joylash uchun shu videoга <b>reply</b> qilib vaqt yozing "
+            "(masalan <code>20:00</code> yoki <code>21.12 21:30</code>).",
+            reply_to_message_id=v["message_id"],
+            message_thread_id=v.get("thread_id"),
+        )
+
+        def _sm(s):
+            s["videos"][vid]["status_msg_id"] = sent.message_id
+        await storage.mutate(_sm)
+    except Exception:
+        log.exception("Holat xabari yuborilmadi")
+
+
+# ---------------- 4) VAQT BERISH (reply) ----------------
+
+@router.message(StateFilter(None), F.reply_to_message & F.text)
 async def on_reply_time(message: Message, bot: Bot):
     reply_id = message.reply_to_message.message_id
     state = await storage.get_state()
@@ -130,17 +209,16 @@ async def on_reply_time(message: Message, bot: Bot):
 
     dt = timeparse.parse_schedule(message.text, datetime.now(config.TZ))
     if not dt:
-        await message.reply("⏰ Vaqtni tushunmadim. Masalan: <code>20:00</code> yoki <code>21.12 21:30</code>")
-        return
+        return  # vaqt emas, e'tiborsiz
 
     vid = target["id"]
     time_str = dt.strftime("%d.%m %H:%M")
     link = _msg_link(target["chat_id"], target["message_id"], target.get("thread_id"))
 
-    # Adminlarга lichkaga tasdiq so'rovi (video havolasi bilan)
     confirm_refs = []
     text = (f"📹 Video tasdiqга:\n"
             f"👤 {target.get('uploaded_by') or '—'}\n"
+            f"📝 {(target.get('caption') or '—')[:120]}\n"
             f"🕒 <b>{time_str}</b> da qo'yilmoqchi.\n\n"
             f"Qo'yilsinmi? (bosmasangiz qo'yilmaydi)")
     for admin_id in config.ADMIN_IDS:
@@ -148,7 +226,7 @@ async def on_reply_time(message: Message, bot: Bot):
             m = await bot.send_message(admin_id, text, reply_markup=_confirm_kb(vid, link))
             confirm_refs.append({"chat_id": m.chat.id, "message_id": m.message_id})
         except Exception:
-            log.warning("Admin %s lichkasiga yuborilmadi (botга /start bosmagan bo'lishi mumkin)", admin_id)
+            log.warning("Admin %s lichkasiga yuborilmadi (botга /start bosmagan)", admin_id)
 
     def _sched(s):
         v = s["videos"].get(vid)
@@ -158,23 +236,18 @@ async def on_reply_time(message: Message, bot: Bot):
             v["confirm_refs"] = confirm_refs
     await storage.mutate(_sched)
 
-    # Guruhдаги holat xabari
-    if confirm_refs:
-        try:
+    try:
+        if confirm_refs:
             await bot.edit_message_text(chat_id=target["chat_id"], message_id=target["status_msg_id"],
                                         text=f"🕒 <b>{time_str}</b> — adminга tasdiqга yuborildi.")
-        except Exception:
-            pass
-    else:
-        # Lichka yopiq bo'lsa, shu yerда tasdiq so'raymiz
-        try:
+        else:
             await bot.edit_message_text(chat_id=target["chat_id"], message_id=target["status_msg_id"],
                                         text=f"🕒 <b>{time_str}</b> da qo'yilsinmi?", reply_markup=_confirm_kb(vid))
-        except Exception:
-            pass
+    except Exception:
+        pass
 
 
-# ---------------- TASDIQ ----------------
+# ---------------- 5) TASDIQ ----------------
 
 async def _finish_confirm(bot: Bot, vid: str, approved: bool, cq: CallbackQuery):
     state = await storage.get_state()
@@ -235,11 +308,12 @@ async def cb_no(cq: CallbackQuery, bot: Bot):
 # ---------------- ADMIN buyruqlar ----------------
 
 @router.message(CommandStart())
-async def cmd_start(message: Message):
+async def cmd_start(message: Message, state: FSMContext):
+    await state.clear()
     if _is_admin(message.from_user.id):
         await message.answer(await reports.build_daily())
     else:
-        await message.answer("Salom! Tayyor videolarni shu yerга tashlang — zapasга qo'shiladi.")
+        await message.answer("Salom! Tayyor videolarni shu yerга tashlang — bot opisaniya va oblozhka so'raydi.")
 
 
 @router.message(Command("hisobot"))
@@ -249,6 +323,6 @@ async def cmd_report(message: Message):
 
 
 def build_dispatcher() -> Dispatcher:
-    dp = Dispatcher()
+    dp = Dispatcher(storage=MemoryStorage())
     dp.include_router(router)
     return dp

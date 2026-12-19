@@ -47,12 +47,15 @@ async def _publish(client: httpx.AsyncClient, creation_id: str) -> str:
 async def post_reel(video: dict) -> dict:
     try:
         async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
-            container = await _create_container(client, {
+            params = {
                 "media_type": "REELS",
                 "video_url": video["public_url"],
                 "caption": video.get("caption") or "",
                 "access_token": config.META_PAGE_ACCESS_TOKEN,
-            })
+            }
+            if video.get("cover_url"):
+                params["cover_url"] = video["cover_url"]
+            container = await _create_container(client, params)
             await _wait_ready(client, container)
             media_id = await _publish(client, container)
             return {"ok": True, "media_id": media_id}
