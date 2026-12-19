@@ -1,0 +1,56 @@
+services:
+  - type: web
+    name: dunyabunya-media
+    runtime: python
+    plan: free
+    region: oregon
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /ping
+    envVars:
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: ADMIN_IDS
+        sync: false
+      - key: MEDIA_GROUP_ID
+        sync: false
+      - key: REPORT_GROUP_ID
+        sync: false
+      - key: TELEGRAM_CHANNEL_ID
+        sync: false
+      - key: POST_TIMES
+        value: "19:00,20:30"
+      - key: TIMEZONE
+        value: Asia/Tashkent
+      - key: R2_ACCOUNT_ID
+        sync: false
+      - key: R2_ACCESS_KEY_ID
+        sync: false
+      - key: R2_SECRET_ACCESS_KEY
+        sync: false
+      - key: R2_BUCKET
+        sync: false
+      - key: R2_PUBLIC_BASE_URL
+        sync: false
+      - key: IG_USER_ID
+        sync: false
+      - key: FB_PAGE_ID
+        sync: false
+      - key: META_PAGE_ACCESS_TOKEN
+        sync: false
+      - key: YOUTUBE_CLIENT_ID
+        sync: false
+      - key: YOUTUBE_CLIENT_SECRET
+        sync: false
+      - key: YOUTUBE_REFRESH_TOKEN
+        sync: false
+      - key: POST_TO_TELEGRAM
+        value: "true"
+      - key: POST_TO_INSTAGRAM_REELS
+        value: "true"
+      - key: POST_TO_INSTAGRAM_STORY
+        value: "true"
+      - key: POST_TO_FACEBOOK
+        value: "true"
+      - key: POST_TO_YOUTUBE
+        value: "true"
