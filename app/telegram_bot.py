@@ -58,10 +58,14 @@ def _confirm_kb(vid: str, link: str | None = None) -> InlineKeyboardMarkup:
 
 
 def _time_kb(vid: str) -> InlineKeyboardMarkup:
-    """Har bir post uchun default vaqt tugmalari (POST_TIMES) + boshqa vaqt reply orqali."""
+    """Har bir post uchun default vaqt tugmalari (POST_TIMES) + boshqa vaqt reply orqali + bekor."""
+    rows = []
     row = [InlineKeyboardButton(text=f"⏰ {t}", callback_data=f"deft:{vid}:{t}")
            for t in config.POST_TIMES]
-    return InlineKeyboardMarkup(inline_keyboard=[row] if row else [])
+    if row:
+        rows.append(row)
+    rows.append([InlineKeyboardButton(text="🗑 Bekor qilish", callback_data=f"cancel:{vid}")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def _msg_link(chat_id, message_id, thread_id=None) -> str | None:
@@ -360,6 +364,38 @@ async def cb_no(cq: CallbackQuery, bot: Bot):
         await cq.answer("Faqat admin", show_alert=True)
         return
     await _finish_confirm(bot, cq.data.split(":", 1)[1], False, cq)
+
+
+# ------- Videoni butunlay bekor qilish (otmen) -------
+@router.callback_query(F.data.startswith("cancel:"))
+async def cb_cancel(cq: CallbackQuery, bot: Bot):
+    vid = cq.data.split(":", 1)[1]
+    state = await storage.get_state()
+    v = state["videos"].get(vid)
+    if not v:
+        await cq.answer("Topilmadi", show_alert=True)
+        return
+
+    def _cancel(s):
+        vv = s["videos"].get(vid)
+        if vv:
+            vv["status"] = "cancelled"
+            vv["scheduled_at"] = None
+    await storage.mutate(_cancel)
+
+    # Adminга yuborilgan tasdiq xabarlarини tozalash
+    for ref in v.get("confirm_refs", []):
+        try:
+            await bot.edit_message_text(chat_id=ref["chat_id"], message_id=ref["message_id"],
+                                        text="🗑 Bekor qilindi.")
+        except Exception:
+            pass
+    # Guruhдаги holat xabarини yangilash
+    try:
+        await cq.message.edit_text("🗑 Video bekor qilindi — joylanmaydi.")
+    except Exception:
+        pass
+    await cq.answer("Bekor qilindi 🗑")
 
 
 # ---------------- ADMIN buyruqlar ----------------
