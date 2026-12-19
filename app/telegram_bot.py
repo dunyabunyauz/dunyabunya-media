@@ -57,6 +57,13 @@ def _confirm_kb(vid: str, link: str | None = None) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
+def _time_kb(vid: str) -> InlineKeyboardMarkup:
+    """Har bir post uchun default vaqt tugmalari (POST_TIMES) + boshqa vaqt reply orqali."""
+    row = [InlineKeyboardButton(text=f"⏰ {t}", callback_data=f"deft:{vid}:{t}")
+           for t in config.POST_TIMES]
+    return InlineKeyboardMarkup(inline_keyboard=[row] if row else [])
+
+
 def _msg_link(chat_id, message_id, thread_id=None) -> str | None:
     cid = str(chat_id)
     if cid.startswith("-100"):
@@ -201,10 +208,13 @@ async def _finish_upload(bot: Bot, vid: str):
     try:
         sent = await bot.send_message(
             v["chat_id"],
-            "📦 Zapasда. Joylash uchun shu videoга <b>reply</b> qilib vaqt yozing "
-            "(masalan <code>20:00</code> yoki <code>21.12 21:30</code>).",
+            "📦 Zapasда. Qaysi vaqtда qo'yilsin?\n"
+            "⏰ Pastdagi tugmadан default vaqtни tanlang, "
+            "yoki boshqa vaqt uchun shu xabarга <b>reply</b> qilib yozing "
+            "(masalan <code>21:30</code> yoki <code>21.12 21:30</code>).",
             reply_to_message_id=v["message_id"],
             message_thread_id=v.get("thread_id"),
+            reply_markup=_time_kb(vid),
         )
 
         def _sm(s):
@@ -232,6 +242,11 @@ async def on_reply_time(message: Message, bot: Bot):
     if not dt:
         return  # vaqt emas, e'tiborsiz
 
+    await _schedule_and_confirm(bot, target, dt)
+
+
+async def _schedule_and_confirm(bot: Bot, target: dict, dt: datetime):
+    """Tanlangan vaqtни yozib, adminга tasdiqга yuboradi. Tugma ham, reply ham ishlatadi."""
     vid = target["id"]
     time_str = dt.strftime("%d.%m %H:%M")
     link = _msg_link(target["chat_id"], target["message_id"], target.get("thread_id"))
@@ -266,6 +281,27 @@ async def on_reply_time(message: Message, bot: Bot):
                                         text=f"🕒 <b>{time_str}</b> da qo'yilsinmi?", reply_markup=_confirm_kb(vid))
     except Exception:
         pass
+
+
+# ------- Default vaqt tugmasi bosilganda -------
+@router.callback_query(F.data.startswith("deft:"))
+async def cb_deftime(cq: CallbackQuery, bot: Bot):
+    try:
+        _, vid, t = cq.data.split(":", 2)  # "deft:<vid>:HH:MM"
+    except ValueError:
+        await cq.answer()
+        return
+    state = await storage.get_state()
+    target = state["videos"].get(vid)
+    if not target:
+        await cq.answer("Topilmadi", show_alert=True)
+        return
+    dt = timeparse.parse_schedule(t, datetime.now(config.TZ))
+    if not dt:
+        await cq.answer("Vaqt xato", show_alert=True)
+        return
+    await cq.answer(f"⏰ {dt.strftime('%d.%m %H:%M')} tanlandi")
+    await _schedule_and_confirm(bot, target, dt)
 
 
 # ---------------- 5) TASDIQ ----------------
