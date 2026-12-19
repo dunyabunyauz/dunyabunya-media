@@ -379,6 +379,18 @@ async def cmd_report(message: Message):
         await message.answer(await reports.build_daily())
 
 
+@router.message(Command("id"))
+async def cmd_id(message: Message):
+    """Topik (thread) ID ni ko'rsatadi — har topikда yozib, ID larni bilib olish uchun."""
+    tid = message.message_thread_id
+    await message.reply(
+        "📍 <b>Topik ma'lumoti</b>\n"
+        f"Chat ID: <code>{message.chat.id}</code>\n"
+        f"Topik (thread) ID: <code>{tid if tid is not None else 'yo‘q (General)'}</code>\n\n"
+        "Shu ID ni Claude'ga yuboring — topikni formatга bog'laymiz."
+    )
+
+
 def build_dispatcher() -> Dispatcher:
     dp = Dispatcher(storage=MemoryStorage())
     dp.include_router(router)
