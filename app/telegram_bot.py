@@ -380,15 +380,24 @@ async def cmd_report(message: Message):
 
 
 @router.message(Command("id"))
-async def cmd_id(message: Message):
+async def cmd_id(message: Message, bot: Bot):
     """Topik (thread) ID ni ko'rsatadi — har topikда yozib, ID larni bilib olish uchun."""
     tid = message.message_thread_id
-    await message.reply(
+    text = (
         "📍 <b>Topik ma'lumoti</b>\n"
         f"Chat ID: <code>{message.chat.id}</code>\n"
         f"Topik (thread) ID: <code>{tid if tid is not None else 'yo‘q (General)'}</code>\n\n"
         "Shu ID ni Claude'ga yuboring — topikni formatга bog'laymiz."
     )
+    # Javobni aniq shu topikга yuboramiz (message_thread_id bilan)
+    try:
+        await bot.send_message(message.chat.id, text, message_thread_id=tid)
+    except Exception:
+        log.exception("/id javobi yuborilmadi (thread=%s)", tid)
+        try:
+            await message.answer(text)
+        except Exception:
+            log.exception("/id javobi butunlay yuborilmadi")
 
 
 def build_dispatcher() -> Dispatcher:
