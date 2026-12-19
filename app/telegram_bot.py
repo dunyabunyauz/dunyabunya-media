@@ -70,17 +70,27 @@ def _msg_link(chat_id, message_id, thread_id=None) -> str | None:
 # ---------------- 1) VIDEO QABUL ----------------
 
 @router.message(F.video)
+@router.message(F.document)
 async def on_video(message: Message, bot: Bot, state: FSMContext):
-    video = message.video
+    # Video "video" ko'rinishida yoki "fayl" (document) ko'rinishida kelishi mumkin
+    media = message.video or message.document
+    if media is None:
+        return
+    if message.document and not message.video:
+        mt = (message.document.mime_type or "").lower()
+        fn = (message.document.file_name or "").lower()
+        if not (mt.startswith("video") or fn.endswith((".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v"))):
+            return  # video bo'lmagan fayl — e'tiborsiz
+
     vid = _short_id()
     today = datetime.now(config.TZ).strftime("%Y-%m-%d")
     r2_key = f"videos/{today}/{vid}.mp4"
     public_url = None
     telegram_only = False
 
-    if video.file_size and video.file_size <= TG_DOWNLOAD_LIMIT:
+    if media.file_size and media.file_size <= TG_DOWNLOAD_LIMIT:
         try:
-            tg_file = await bot.get_file(video.file_id)
+            tg_file = await bot.get_file(media.file_id)
             buf = await bot.download_file(tg_file.file_path)
             public_url = await storage.upload_bytes(r2_key, buf.read(), "video/mp4")
         except Exception:
@@ -93,7 +103,7 @@ async def on_video(message: Message, bot: Bot, state: FSMContext):
         "id": vid,
         "r2_key": r2_key if public_url else None,
         "public_url": public_url,
-        "telegram_file_id": video.file_id,
+        "telegram_file_id": media.file_id,
         "telegram_only": telegram_only,
         "caption": "",
         "cover_key": None,
