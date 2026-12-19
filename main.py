@@ -15,7 +15,7 @@ from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from fastapi import FastAPI
 
-from app import config, scheduler
+from app import config, scheduler, userbot
 from app.telegram_bot import build_dispatcher
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -38,6 +38,9 @@ async def lifespan(app: FastAPI):
                default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     dp = build_dispatcher()
 
+    # Userbot (katta fayllar uchun) — bo'lsa ishga tushadi
+    await userbot.start()
+
     # Scheduler
     scheduler.setup(_bot)
     log.info("Scheduler ishga tushdi. Post vaqtlari: %s", config.POST_TIMES)
@@ -50,6 +53,7 @@ async def lifespan(app: FastAPI):
 
     if _polling_task:
         _polling_task.cancel()
+    await userbot.stop()
     if _bot:
         await _bot.session.close()
 

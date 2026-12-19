@@ -44,6 +44,12 @@ services:
         sync: false
       - key: YOUTUBE_REFRESH_TOKEN
         sync: false
+      - key: TG_API_ID
+        sync: false
+      - key: TG_API_HASH
+        sync: false
+      - key: TG_SESSION_STRING
+        sync: false
       - key: POST_TO_TELEGRAM
         value: "true"
       - key: POST_TO_INSTAGRAM_REELS

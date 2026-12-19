@@ -19,7 +19,7 @@ from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import (CallbackQuery, InlineKeyboardButton,
                            InlineKeyboardMarkup, Message)
 
-from . import config, reports, storage, timeparse
+from . import config, reports, storage, timeparse, userbot
 
 log = logging.getLogger("bot")
 router = Router()
@@ -95,6 +95,17 @@ async def on_video(message: Message, bot: Bot, state: FSMContext):
             public_url = await storage.upload_bytes(r2_key, buf.read(), "video/mp4")
         except Exception:
             log.exception("R2'ga yuklashda xato")
+            telegram_only = True
+    elif userbot.enabled():
+        # 20MB dan katta — userbot (akkaunt) orqali yuklaymiz
+        data = await userbot.download_large(message.chat.id, message.message_id)
+        if data:
+            try:
+                public_url = await storage.upload_bytes(r2_key, data, "video/mp4")
+            except Exception:
+                log.exception("R2'ga yuklashda xato (userbot)")
+                telegram_only = True
+        else:
             telegram_only = True
     else:
         telegram_only = True

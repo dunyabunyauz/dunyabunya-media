@@ -58,6 +58,11 @@ POST_TO_INSTAGRAM_STORY = _bool("POST_TO_INSTAGRAM_STORY", "true")
 POST_TO_FACEBOOK = _bool("POST_TO_FACEBOOK", "true")
 POST_TO_YOUTUBE = _bool("POST_TO_YOUTUBE", "true")
 
+# ---------- Userbot (katta fayllar uchun, >20MB) ----------
+TG_API_ID = os.getenv("TG_API_ID", "")
+TG_API_HASH = os.getenv("TG_API_HASH", "")
+TG_SESSION_STRING = os.getenv("TG_SESSION_STRING", "")
+
 # ---------- Web ----------
 PORT = int(os.getenv("PORT", "10000"))
 
