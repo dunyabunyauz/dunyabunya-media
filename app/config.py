@@ -25,6 +25,20 @@ MEDIA_GROUP_ID = os.getenv("MEDIA_GROUP_ID", "").strip()
 REPORT_GROUP_ID = os.getenv("REPORT_GROUP_ID", "").strip()
 TELEGRAM_CHANNEL_ID = os.getenv("TELEGRAM_CHANNEL_ID", "").strip()
 
+
+def _int_or_zero(key: str, default: str) -> int:
+    try:
+        return int(os.getenv(key, default) or 0)
+    except ValueError:
+        return 0
+
+
+# ---------- Topiklar (forum thread_id) ----------
+# Har topik o'z formatiga ketadi. Render env'dan o'zgartirish mumkin.
+TOPIC_VIDEO = _int_or_zero("TOPIC_VIDEO", "31")       # 🎬 Video post -> Reels + TG + FB
+TOPIC_STORIES = _int_or_zero("TOPIC_STORIES", "32")   # 📸 Stories -> IG Story + TG
+TOPIC_CAROUSEL = _int_or_zero("TOPIC_CAROUSEL", "33") # 🖼 Carusel -> IG Carousel + TG album
+
 # ---------- Vaqt ----------
 TIMEZONE_NAME = os.getenv("TIMEZONE", "Asia/Tashkent")
 TZ = ZoneInfo(TIMEZONE_NAME)

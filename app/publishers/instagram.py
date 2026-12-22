@@ -64,19 +64,51 @@ async def post_reel(video: dict) -> dict:
         return {"ok": False, "error": _err(e)}
 
 
-async def post_story(video: dict) -> dict:
+async def post_story(item: dict) -> dict:
+    if not item.get("public_url"):
+        return {"ok": False, "error": "IG Story uchun public_url yo'q (fayl katta edi)"}
     try:
         async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+            params = {"media_type": "STORIES", "access_token": config.META_PAGE_ACCESS_TOKEN}
+            if item.get("media_kind") == "photo":
+                params["image_url"] = item["public_url"]
+            else:
+                params["video_url"] = item["public_url"]
+            container = await _create_container(client, params)
+            await _wait_ready(client, container)
+            media_id = await _publish(client, container)
+            return {"ok": True, "media_id": media_id}
+    except Exception as e:
+        log.exception("IG Story post xato")
+        return {"ok": False, "error": _err(e)}
+
+
+async def post_carousel(item: dict) -> dict:
+    """Carusel: bir nechta rasmdan bitta IG post (2-10 ta)."""
+    images = [img for img in (item.get("images") or []) if img.get("public_url")]
+    if len(images) < 2:
+        return {"ok": False, "error": "IG carusel uchun kamida 2 ta (public_url'li) rasm kerak"}
+    try:
+        async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+            children = []
+            for img in images[:10]:
+                cid = await _create_container(client, {
+                    "image_url": img["public_url"],
+                    "is_carousel_item": "true",
+                    "access_token": config.META_PAGE_ACCESS_TOKEN,
+                })
+                children.append(cid)
             container = await _create_container(client, {
-                "media_type": "STORIES",
-                "video_url": video["public_url"],
+                "media_type": "CAROUSEL",
+                "children": ",".join(children),
+                "caption": item.get("caption") or "",
                 "access_token": config.META_PAGE_ACCESS_TOKEN,
             })
             await _wait_ready(client, container)
             media_id = await _publish(client, container)
             return {"ok": True, "media_id": media_id}
     except Exception as e:
-        log.exception("IG Story post xato")
+        log.exception("IG Carousel post xato")
         return {"ok": False, "error": _err(e)}
 
 

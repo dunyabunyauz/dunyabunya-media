@@ -7,6 +7,7 @@ Ishlash tartibi (guruhда, "Tayyor videolar" topicда):
   4. Bot ADMIN lichkasiga tasdiq so'rovi yuboradi (video havolasi + [✅ Ha][❌ Yo'q]).
   5. Admin ✅ bossa -> o'sha vaqtda avtomatik barcha platformaga joylaydi. Bosmasa -> qo'yilmaydi.
 """
+import asyncio
 import logging
 import uuid
 from datetime import datetime
@@ -26,11 +27,24 @@ router = Router()
 
 TG_DOWNLOAD_LIMIT = 20 * 1024 * 1024
 COVER_LIMIT = 15 * 1024 * 1024
+PHOTO_LIMIT = 15 * 1024 * 1024
+
+# Albom (carusel) rasmlari media_group_id bo'yicha vaqtincha yig'iladi
+_albums: dict[str, dict] = {}
 
 
 class UploadFlow(StatesGroup):
     caption = State()
     cover = State()
+
+
+def _topic_kind(thread_id) -> str:
+    """thread_id -> qaysi format: 'video' | 'story' | 'carousel'. Noma'lum bo'lsa 'video'."""
+    if thread_id == config.TOPIC_STORIES and config.TOPIC_STORIES:
+        return "story"
+    if thread_id == config.TOPIC_CAROUSEL and config.TOPIC_CAROUSEL:
+        return "carousel"
+    return "video"
 
 
 def _is_admin(user_id: int) -> bool:
@@ -93,6 +107,14 @@ async def on_video(message: Message, bot: Bot, state: FSMContext):
         if not (mt.startswith("video") or fn.endswith((".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v"))):
             return  # video bo'lmagan fayl — e'tiborsiz
 
+    kind = _topic_kind(message.message_thread_id)
+    if kind == "story":
+        await _handle_story_media(message, bot, "video", media)
+        return
+    if kind == "carousel":
+        await message.reply("🖼 Carusel topikда faqat <b>rasm</b> (4-5 ta) tashlang, video emas.")
+        return
+    # ---------- VIDEO POST flow ----------
     vid = _short_id()
     today = datetime.now(config.TZ).strftime("%Y-%m-%d")
     r2_key = f"videos/{today}/{vid}.mp4"
@@ -123,6 +145,7 @@ async def on_video(message: Message, bot: Bot, state: FSMContext):
 
     record = {
         "id": vid,
+        "kind": "video",
         "r2_key": r2_key if public_url else None,
         "public_url": public_url,
         "telegram_file_id": media.file_id,
@@ -168,13 +191,36 @@ async def on_caption(message: Message, state: FSMContext):
     await message.reply("🖼 Endi <b>oblozhka (cover rasm)</b> tashlang.\nYoki /skip bosing — oblozhkasiz davom etadi.")
 
 
-# ---------------- 3) OBLOZHKA ----------------
+# ---------------- 3) RASM (oblozhka / carusel / story) ----------------
 
-@router.message(UploadFlow.cover, F.photo)
-async def on_cover(message: Message, bot: Bot, state: FSMContext):
+@router.message(F.photo)
+async def on_photo(message: Message, bot: Bot, state: FSMContext):
+    """Barcha rasmlar shu yerga keladi:
+    - Video topikда oblozhka kutilsa -> oblozhka
+    - Carusel topikда -> albomga yig'ilib, carusel bo'ladi
+    - Stories topikда -> story (rasm)"""
+    cur = await state.get_state()
+    kind = _topic_kind(message.message_thread_id)
+
+    # 1) Video oqimida oblozhka kutilyapti (faqat video/general topikда)
+    if cur == UploadFlow.cover.state and kind == "video":
+        await _apply_cover(message, bot, state)
+        return
+    # 2) Carusel topik -> albom
+    if kind == "carousel":
+        await _collect_carousel_photo(message, bot)
+        return
+    # 3) Stories topik -> rasm story
+    if kind == "story":
+        await _handle_story_media(message, bot, "photo", message.photo[-1])
+        return
+    # Aks holda e'tiborsiz
+
+
+async def _apply_cover(message: Message, bot: Bot, state: FSMContext):
     data = await state.get_data()
     vid = data.get("vid")
-    photo = message.photo[-1]  # eng katta o'lcham
+    photo = message.photo[-1]
     cover_key = f"covers/{vid}.jpg"
     cover_url = None
     if not photo.file_size or photo.file_size <= COVER_LIMIT:
@@ -204,18 +250,31 @@ async def on_cover_skip(message: Message, bot: Bot, state: FSMContext):
 
 
 async def _finish_upload(bot: Bot, vid: str):
-    """Opisaniya/oblozhka tugadi -> video ostiga 'zapasда' holat xabari."""
+    """Video oqimi (opisaniya/oblozhka) tugadi -> vaqt tanlash xabari."""
+    await _finish_item(bot, vid, "📦 Zapasда.")
+
+
+async def _finish_item(bot: Bot, vid: str, header: str):
+    """Har qanday element (video/carusel/story) uchun vaqt tanlash xabarini yuboradi."""
     state = await storage.get_state()
     v = state["videos"].get(vid)
     if not v:
         return
+    kind = v.get("kind", "video")
+    # Carusel/story uchun opisaniyani reply orqali olish mumkin
+    cap_hint = ""
+    if kind in ("carousel", "story"):
+        cap_hint = "\n📝 Opisaniya uchun shu xabарга <b>reply</b> qilib yozing (ixtiyoriy)."
+    text = (
+        f"{header} Qaysi vaqtда qo'yilsin?\n"
+        "⏰ Pastdagi tugмadan default vaqtни tanlang, "
+        "yoki boshqa vaqt uchun shu xabарга <b>reply</b> qilib vaqt yozing "
+        "(masalan <code>21:30</code> yoki <code>21.12 21:30</code>)."
+        f"{cap_hint}"
+    )
     try:
         sent = await bot.send_message(
-            v["chat_id"],
-            "📦 Zapasда. Qaysi vaqtда qo'yilsin?\n"
-            "⏰ Pastdagi tugmadан default vaqtни tanlang, "
-            "yoki boshqa vaqt uchun shu xabarга <b>reply</b> qilib yozing "
-            "(masalan <code>21:30</code> yoki <code>21.12 21:30</code>).",
+            v["chat_id"], text,
             reply_to_message_id=v["message_id"],
             message_thread_id=v.get("thread_id"),
             reply_markup=_time_kb(vid),
@@ -226,6 +285,128 @@ async def _finish_upload(bot: Bot, vid: str):
         await storage.mutate(_sm)
     except Exception:
         log.exception("Holat xabari yuborilmadi")
+
+
+# ---------------- CARUSEL (albom) ----------------
+
+async def _collect_carousel_photo(message: Message, bot: Bot):
+    """Carusel topikдаги rasmlarni media_group_id bo'yicha yig'adi (debounce)."""
+    mgid = message.media_group_id or f"solo-{message.message_id}"
+    buf = _albums.get(mgid)
+    if buf is None:
+        buf = {"photos": [], "first": message, "task": None}
+        _albums[mgid] = buf
+    buf["photos"].append(message.photo[-1].file_id)
+    if buf["task"]:
+        buf["task"].cancel()
+    buf["task"] = asyncio.create_task(_finalize_carousel(mgid, bot))
+
+
+async def _finalize_carousel(mgid: str, bot: Bot):
+    try:
+        await asyncio.sleep(2.0)  # albom to'liq kelishini kutamiz
+    except asyncio.CancelledError:
+        return
+    buf = _albums.pop(mgid, None)
+    if not buf or not buf["photos"]:
+        return
+    first = buf["first"]
+    file_ids = buf["photos"]
+    vid = _short_id()
+    today = datetime.now(config.TZ).strftime("%Y-%m-%d")
+    images = []
+    for i, fid in enumerate(file_ids):
+        url = None
+        try:
+            f = await bot.get_file(fid)
+            b = await bot.download_file(f.file_path)
+            key = f"carousel/{today}/{vid}_{i}.jpg"
+            url = await storage.upload_bytes(key, b.read(), "image/jpeg")
+        except Exception:
+            log.exception("Carusel rasm yuklanmadi")
+        images.append({"file_id": fid, "public_url": url})
+
+    record = {
+        "id": vid,
+        "kind": "carousel",
+        "images": images,
+        "caption": "",
+        "status": "reserve",
+        "uploaded_by": _uploader(first),
+        "uploaded_at": datetime.now(config.TZ).isoformat(),
+        "chat_id": first.chat.id,
+        "message_id": first.message_id,
+        "thread_id": first.message_thread_id,
+        "status_msg_id": None,
+        "scheduled_at": None,
+        "posted_at": None,
+        "results": {},
+    }
+
+    def _add(s):
+        s["videos"][vid] = record
+    await storage.mutate(_add)
+    await _finish_item(bot, vid, f"🖼 Carusel qabul qilindi — {len(images)} ta rasm.")
+
+
+# ---------------- STORIES ----------------
+
+async def _handle_story_media(message: Message, bot: Bot, media_kind: str, media):
+    """Stories topik: video yoki rasm -> story (IG Story + TG)."""
+    vid = _short_id()
+    today = datetime.now(config.TZ).strftime("%Y-%m-%d")
+    ext = "mp4" if media_kind == "video" else "jpg"
+    ctype = "video/mp4" if media_kind == "video" else "image/jpeg"
+    key = f"stories/{today}/{vid}.{ext}"
+    public_url = None
+    telegram_only = False
+    size = getattr(media, "file_size", 0) or 0
+
+    if size and size <= TG_DOWNLOAD_LIMIT:
+        try:
+            f = await bot.get_file(media.file_id)
+            b = await bot.download_file(f.file_path)
+            public_url = await storage.upload_bytes(key, b.read(), ctype)
+        except Exception:
+            log.exception("Story R2'ga yuklanmadi")
+            telegram_only = True
+    elif media_kind == "video" and userbot.enabled():
+        data = await userbot.download_large(message.chat.id, message.message_id)
+        if data:
+            try:
+                public_url = await storage.upload_bytes(key, data, ctype)
+            except Exception:
+                telegram_only = True
+        else:
+            telegram_only = True
+    else:
+        telegram_only = True
+
+    record = {
+        "id": vid,
+        "kind": "story",
+        "media_kind": media_kind,  # 'video' | 'photo'
+        "public_url": public_url,
+        "telegram_file_id": media.file_id,
+        "telegram_only": telegram_only,
+        "caption": "",
+        "status": "reserve",
+        "uploaded_by": _uploader(message),
+        "uploaded_at": datetime.now(config.TZ).isoformat(),
+        "chat_id": message.chat.id,
+        "message_id": message.message_id,
+        "thread_id": message.message_thread_id,
+        "status_msg_id": None,
+        "scheduled_at": None,
+        "posted_at": None,
+        "results": {},
+    }
+
+    def _add(s):
+        s["videos"][vid] = record
+    await storage.mutate(_add)
+    note = "\n⚠️ 20MB dan katta — IG Story'ga chiqmaydi." if telegram_only else ""
+    await _finish_item(bot, vid, f"📸 Story qabul qilindi ({media_kind}).{note}")
 
 
 # ---------------- 4) VAQT BERISH (reply) ----------------
@@ -244,9 +425,22 @@ async def on_reply_time(message: Message, bot: Bot):
 
     dt = timeparse.parse_schedule(message.text, datetime.now(config.TZ))
     if not dt:
-        return  # vaqt emas, e'tiborsiz
+        # Vaqt emas. Carusel/story bo'lsa — opisaniya deb qabul qilamiz.
+        if target.get("kind") in ("carousel", "story") and target.get("status") == "reserve":
+            vid = target["id"]
+
+            def _cap(s):
+                v = s["videos"].get(vid)
+                if v:
+                    v["caption"] = message.text
+            await storage.mutate(_cap)
+            await message.reply("📝 Opisaniya saqlandi. Endi vaqtни tanlang (⏰ tugма yoki reply).")
+        return
 
     await _schedule_and_confirm(bot, target, dt)
+
+
+_KIND_LABEL = {"video": "📹 Video", "carousel": "🖼 Carusel", "story": "📸 Story"}
 
 
 async def _schedule_and_confirm(bot: Bot, target: dict, dt: datetime):
@@ -254,9 +448,10 @@ async def _schedule_and_confirm(bot: Bot, target: dict, dt: datetime):
     vid = target["id"]
     time_str = dt.strftime("%d.%m %H:%M")
     link = _msg_link(target["chat_id"], target["message_id"], target.get("thread_id"))
+    label = _KIND_LABEL.get(target.get("kind", "video"), "📹 Post")
 
     confirm_refs = []
-    text = (f"📹 Video tasdiqга:\n"
+    text = (f"{label} tasdiqга:\n"
             f"👤 {target.get('uploaded_by') or '—'}\n"
             f"📝 {(target.get('caption') or '—')[:120]}\n"
             f"🕒 <b>{time_str}</b> da qo'yilmoqchi.\n\n"

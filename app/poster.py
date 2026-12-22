@@ -10,24 +10,50 @@ from .publishers import facebook, instagram, telegram_channel, youtube
 log = logging.getLogger("poster")
 
 
+async def _post_video(bot: Bot, video: dict) -> dict:
+    results: dict[str, dict] = {}
+    if config.POST_TO_TELEGRAM and config.TELEGRAM_CHANNEL_ID:
+        results["telegram"] = await telegram_channel.post(bot, video)
+    if config.POST_TO_INSTAGRAM_REELS and config.IG_USER_ID:
+        results["instagram_reel"] = await instagram.post_reel(video)
+    if config.POST_TO_FACEBOOK and config.FB_PAGE_ID:
+        results["facebook"] = await facebook.post(video)
+    if config.POST_TO_YOUTUBE and config.YOUTUBE_REFRESH_TOKEN:
+        results["youtube"] = await youtube.post(video)
+    return results
+
+
+async def _post_carousel(bot: Bot, item: dict) -> dict:
+    results: dict[str, dict] = {}
+    if config.POST_TO_TELEGRAM and config.TELEGRAM_CHANNEL_ID:
+        results["telegram"] = await telegram_channel.post_album(bot, item)
+    if config.POST_TO_INSTAGRAM_REELS and config.IG_USER_ID:
+        results["instagram_carousel"] = await instagram.post_carousel(item)
+    return results
+
+
+async def _post_story(bot: Bot, item: dict) -> dict:
+    results: dict[str, dict] = {}
+    if config.POST_TO_TELEGRAM and config.TELEGRAM_CHANNEL_ID:
+        results["telegram"] = await telegram_channel.post_story_media(bot, item)
+    if config.POST_TO_INSTAGRAM_STORY and config.IG_USER_ID:
+        results["instagram_story"] = await instagram.post_story(item)
+    return results
+
+
 async def publish_video(bot: Bot, video_id: str) -> dict:
     state = await storage.get_state()
     video = state["videos"].get(video_id)
     if not video:
         return {"ok": False, "error": "video topilmadi"}
 
-    results: dict[str, dict] = {}
-
-    if config.POST_TO_TELEGRAM and config.TELEGRAM_CHANNEL_ID:
-        results["telegram"] = await telegram_channel.post(bot, video)
-    if config.POST_TO_INSTAGRAM_REELS and config.IG_USER_ID:
-        results["instagram_reel"] = await instagram.post_reel(video)
-    if config.POST_TO_INSTAGRAM_STORY and config.IG_USER_ID:
-        results["instagram_story"] = await instagram.post_story(video)
-    if config.POST_TO_FACEBOOK and config.FB_PAGE_ID:
-        results["facebook"] = await facebook.post(video)
-    if config.POST_TO_YOUTUBE and config.YOUTUBE_REFRESH_TOKEN:
-        results["youtube"] = await youtube.post(video)
+    kind = video.get("kind", "video")
+    if kind == "carousel":
+        results = await _post_carousel(bot, video)
+    elif kind == "story":
+        results = await _post_story(bot, video)
+    else:
+        results = await _post_video(bot, video)
 
     ok_all = all(r.get("ok") for r in results.values()) if results else False
 
@@ -48,6 +74,7 @@ def summarize(results: dict) -> str:
         "telegram": "Telegram",
         "instagram_reel": "IG Reels",
         "instagram_story": "IG Story",
+        "instagram_carousel": "IG Carousel",
         "facebook": "Facebook",
         "youtube": "YouTube",
     }
