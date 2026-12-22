@@ -47,6 +47,14 @@ def _topic_kind(thread_id) -> str:
     return "video"
 
 
+def _route_targets(thread_id) -> tuple[str, str]:
+    """thread_id -> (telegram_channel_id, ig_user_id). Tools topik -> boshqa TG kanal."""
+    if config.TOPIC_TOOLS and thread_id == config.TOPIC_TOOLS:
+        return (config.TOOLS_CHANNEL_ID or config.TELEGRAM_CHANNEL_ID,
+                config.TOOLS_IG_USER_ID or config.IG_USER_ID)
+    return (config.TELEGRAM_CHANNEL_ID, config.IG_USER_ID)
+
+
 def _is_admin(user_id: int) -> bool:
     return user_id in config.ADMIN_IDS
 
@@ -143,9 +151,12 @@ async def on_video(message: Message, bot: Bot, state: FSMContext):
     else:
         telegram_only = True
 
+    channel_id, ig_user_id = _route_targets(message.message_thread_id)
     record = {
         "id": vid,
         "kind": "video",
+        "channel_id": channel_id,
+        "ig_user_id": ig_user_id,
         "r2_key": r2_key if public_url else None,
         "public_url": public_url,
         "telegram_file_id": media.file_id,
@@ -326,9 +337,12 @@ async def _finalize_carousel(mgid: str, bot: Bot):
             log.exception("Carusel rasm yuklanmadi")
         images.append({"file_id": fid, "public_url": url})
 
+    channel_id, ig_user_id = _route_targets(first.message_thread_id)
     record = {
         "id": vid,
         "kind": "carousel",
+        "channel_id": channel_id,
+        "ig_user_id": ig_user_id,
         "images": images,
         "caption": "",
         "status": "reserve",
@@ -382,9 +396,12 @@ async def _handle_story_media(message: Message, bot: Bot, media_kind: str, media
     else:
         telegram_only = True
 
+    channel_id, ig_user_id = _route_targets(message.message_thread_id)
     record = {
         "id": vid,
         "kind": "story",
+        "channel_id": channel_id,
+        "ig_user_id": ig_user_id,
         "media_kind": media_kind,  # 'video' | 'photo'
         "public_url": public_url,
         "telegram_file_id": media.file_id,

@@ -19,6 +19,11 @@ def _src(file_id, public_url):
     return None
 
 
+def _chan(item: dict) -> str:
+    """Post qaysi kanalga ketadi (tools topik -> boshqa kanal)."""
+    return item.get("channel_id") or config.TELEGRAM_CHANNEL_ID
+
+
 async def post(bot: Bot, video: dict) -> dict:
     caption = video.get("caption") or ""
     public_url = video.get("public_url")
@@ -29,10 +34,10 @@ async def post(bot: Bot, video: dict) -> dict:
         # shuning uchun URL bo'lsa o'shani ishlatamiz.
         if public_url:
             src = URLInputFile(public_url)
-            msg = await bot.send_video(config.TELEGRAM_CHANNEL_ID, src,
+            msg = await bot.send_video(_chan(video), src,
                                        caption=caption, supports_streaming=True)
         elif file_id:
-            msg = await bot.send_video(config.TELEGRAM_CHANNEL_ID, file_id,
+            msg = await bot.send_video(_chan(video), file_id,
                                        caption=caption, supports_streaming=True)
         else:
             return {"ok": False, "error": "manba yo'q (public_url ham, file_id ham)"}
@@ -58,7 +63,7 @@ async def post_album(bot: Bot, item: dict) -> dict:
     if not media:
         return {"ok": False, "error": "rasm yo'q"}
     try:
-        msgs = await bot.send_media_group(config.TELEGRAM_CHANNEL_ID, media)
+        msgs = await bot.send_media_group(_chan(item), media)
         return {"ok": True, "message_id": msgs[0].message_id if msgs else None}
     except Exception as e:
         log.exception("Telegram albom post xato")
@@ -76,13 +81,13 @@ async def post_story_media(bot: Bot, item: dict) -> dict:
             src = _src(file_id, public_url)
             if src is None:
                 return {"ok": False, "error": "manba yo'q"}
-            msg = await bot.send_photo(config.TELEGRAM_CHANNEL_ID, src, caption=caption)
+            msg = await bot.send_photo(_chan(item), src, caption=caption)
         else:
             # video uchun avval URL (file bo'lib chiqmasligi uchun)
             src = URLInputFile(public_url) if public_url else file_id
             if src is None:
                 return {"ok": False, "error": "manba yo'q"}
-            msg = await bot.send_video(config.TELEGRAM_CHANNEL_ID, src,
+            msg = await bot.send_video(_chan(item), src,
                                        caption=caption, supports_streaming=True)
         return {"ok": True, "message_id": msg.message_id}
     except Exception as e:

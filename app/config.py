@@ -39,6 +39,12 @@ TOPIC_VIDEO = _int_or_zero("TOPIC_VIDEO", "31")       # 🎬 Video post -> Reels
 TOPIC_STORIES = _int_or_zero("TOPIC_STORIES", "32")   # 📸 Stories -> IG Story + TG
 TOPIC_CAROUSEL = _int_or_zero("TOPIC_CAROUSEL", "33") # 🖼 Carusel -> IG Carousel + TG album
 
+# ---------- Tools brendi (2-TG kanal, IG esa asosiy) ----------
+# "tools" topik: shu topikdagi post boshqa TG kanalga boradi; IG o'sha asosiy (IG_USER_ID).
+TOPIC_TOOLS = _int_or_zero("TOPIC_TOOLS", "0")                 # tools topik thread_id
+TOOLS_CHANNEL_ID = os.getenv("TOOLS_CHANNEL_ID", "").strip()   # tools TG kanali (@username yoki -100..)
+TOOLS_IG_USER_ID = os.getenv("TOOLS_IG_USER_ID", "").strip()   # bo'sh bo'lsa asosiy IG ishlatiladi
+
 # ---------- Vaqt ----------
 TIMEZONE_NAME = os.getenv("TIMEZONE", "Asia/Tashkent")
 TZ = ZoneInfo(TIMEZONE_NAME)
