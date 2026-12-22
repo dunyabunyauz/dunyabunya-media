@@ -77,8 +77,8 @@ async def post_story_media(bot: Bot, item: dict) -> dict:
     file_id = item.get("telegram_file_id")
     try:
         if item.get("media_kind") == "photo":
-            # rasm uchun file_id ishonchli (qayta ishlatiladi)
-            src = _src(file_id, public_url)
+            # document-rasm file_id photo bo'lib ishlamaydi -> URL afzal
+            src = URLInputFile(public_url) if public_url else file_id
             if src is None:
                 return {"ok": False, "error": "manba yo'q"}
             msg = await bot.send_photo(_chan(item), src, caption=caption)

@@ -11,3 +11,4 @@ python-dotenv==1.0.1
 pytz==2024.2
 pyrogram==2.0.106
 tgcrypto==1.2.5
+pillow==10.4.0

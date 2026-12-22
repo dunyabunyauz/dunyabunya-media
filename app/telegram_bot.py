@@ -11,6 +11,12 @@ import asyncio
 import logging
 import uuid
 from datetime import datetime
+from io import BytesIO
+
+try:
+    from PIL import Image
+except Exception:  # Pillow bo'lmasa, konvertsiz davom etadi
+    Image = None
 
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.filters import Command, CommandStart, StateFilter
@@ -36,6 +42,21 @@ _albums: dict[str, dict] = {}
 class UploadFlow(StatesGroup):
     caption = State()
     cover = State()
+
+
+def _to_jpeg(data: bytes) -> bytes:
+    """Rasmни JPEG'ga aylantiradi (IG faqat JPEG qabul qiladi). Pillow bo'lmasa — o'zini qaytaradi."""
+    if Image is None:
+        return data
+    try:
+        im = Image.open(BytesIO(data))
+        if im.mode not in ("RGB",):
+            im = im.convert("RGB")
+        out = BytesIO()
+        im.save(out, format="JPEG", quality=90)
+        return out.getvalue()
+    except Exception:
+        return data
 
 
 def _topic_kind(thread_id) -> str:
@@ -105,24 +126,39 @@ def _msg_link(chat_id, message_id, thread_id=None) -> str | None:
 @router.message(F.video)
 @router.message(F.document)
 async def on_video(message: Message, bot: Bot, state: FSMContext):
-    # Video "video" ko'rinishida yoki "fayl" (document) ko'rinishida kelishi mumkin
+    # Video/rasm "video/photo" yoki "fayl (document)" ko'rinishida kelishi mumkin
+    kind = _topic_kind(message.message_thread_id)
+    doc = message.document
+    mt = (doc.mime_type or "").lower() if doc else ""
+    fn = (doc.file_name or "").lower() if doc else ""
+    is_image_doc = bool(doc and (mt.startswith("image") or fn.endswith((".jpg", ".jpeg", ".png", ".webp", ".heic"))))
+    is_video_doc = bool(doc and not message.video and (
+        mt.startswith("video") or fn.endswith((".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v"))))
+
+    # ---------- CARUSEL topik: rasm (fayl yoki photo) ----------
+    if kind == "carousel":
+        if is_image_doc:
+            await _collect_carousel_photo(message, bot, doc.file_id)
+        elif message.video or is_video_doc:
+            await message.reply("🖼 Carusel topikда faqat <b>rasm</b> tashlang (4-5 ta), video emas.")
+        return
+
+    # ---------- STORIES topik: video yoki rasm ----------
+    if kind == "story":
+        if message.video:
+            await _handle_story_media(message, bot, "video", message.video)
+        elif is_video_doc:
+            await _handle_story_media(message, bot, "video", doc)
+        elif is_image_doc:
+            await _handle_story_media(message, bot, "photo", doc)
+        return
+
+    # ---------- VIDEO POST topik: faqat video ----------
     media = message.video or message.document
     if media is None:
         return
-    if message.document and not message.video:
-        mt = (message.document.mime_type or "").lower()
-        fn = (message.document.file_name or "").lower()
-        if not (mt.startswith("video") or fn.endswith((".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v"))):
-            return  # video bo'lmagan fayl — e'tiborsiz
-
-    kind = _topic_kind(message.message_thread_id)
-    if kind == "story":
-        await _handle_story_media(message, bot, "video", media)
-        return
-    if kind == "carousel":
-        await message.reply("🖼 Carusel topikда faqat <b>rasm</b> (4-5 ta) tashlang, video emas.")
-        return
-    # ---------- VIDEO POST flow ----------
+    if message.document and not message.video and not is_video_doc:
+        return  # video bo'lmagan fayl — e'tiborsiz
     vid = _short_id()
     today = datetime.now(config.TZ).strftime("%Y-%m-%d")
     r2_key = f"videos/{today}/{vid}.mp4"
@@ -219,7 +255,7 @@ async def on_photo(message: Message, bot: Bot, state: FSMContext):
         return
     # 2) Carusel topik -> albom
     if kind == "carousel":
-        await _collect_carousel_photo(message, bot)
+        await _collect_carousel_photo(message, bot, message.photo[-1].file_id)
         return
     # 3) Stories topik -> rasm story
     if kind == "story":
@@ -300,14 +336,15 @@ async def _finish_item(bot: Bot, vid: str, header: str):
 
 # ---------------- CARUSEL (albom) ----------------
 
-async def _collect_carousel_photo(message: Message, bot: Bot):
-    """Carusel topikдаги rasmlarni media_group_id bo'yicha yig'adi (debounce)."""
+async def _collect_carousel_photo(message: Message, bot: Bot, file_id: str):
+    """Carusel topikдаги rasmlarni media_group_id bo'yicha yig'adi (debounce).
+    Rasm photo yoki fayl (document) ko'rinishida kelishi mumkin — file_id uzatiladi."""
     mgid = message.media_group_id or f"solo-{message.message_id}"
     buf = _albums.get(mgid)
     if buf is None:
         buf = {"photos": [], "first": message, "task": None}
         _albums[mgid] = buf
-    buf["photos"].append(message.photo[-1].file_id)
+    buf["photos"].append(file_id)
     if buf["task"]:
         buf["task"].cancel()
     buf["task"] = asyncio.create_task(_finalize_carousel(mgid, bot))
@@ -331,11 +368,14 @@ async def _finalize_carousel(mgid: str, bot: Bot):
         try:
             f = await bot.get_file(fid)
             b = await bot.download_file(f.file_path)
+            jpg = _to_jpeg(b.read())  # IG faqat JPEG; PNG/webp -> JPEG
             key = f"carousel/{today}/{vid}_{i}.jpg"
-            url = await storage.upload_bytes(key, b.read(), "image/jpeg")
+            url = await storage.upload_bytes(key, jpg, "image/jpeg")
         except Exception:
             log.exception("Carusel rasm yuklanmadi")
-        images.append({"file_id": fid, "public_url": url})
+        if url:
+            # Document file_id photo sifatida ishlamaydi -> albomда URL ishlatamiz
+            images.append({"public_url": url})
 
     channel_id, ig_user_id = _route_targets(first.message_thread_id)
     record = {
@@ -380,7 +420,10 @@ async def _handle_story_media(message: Message, bot: Bot, media_kind: str, media
         try:
             f = await bot.get_file(media.file_id)
             b = await bot.download_file(f.file_path)
-            public_url = await storage.upload_bytes(key, b.read(), ctype)
+            raw = b.read()
+            if media_kind == "photo":
+                raw = _to_jpeg(raw)  # IG Story faqat JPEG
+            public_url = await storage.upload_bytes(key, raw, ctype)
         except Exception:
             log.exception("Story R2'ga yuklanmadi")
             telegram_only = True
@@ -616,15 +659,15 @@ async def cb_cancel(cq: CallbackQuery, bot: Bot):
 async def cmd_start(message: Message, state: FSMContext):
     await state.clear()
     if _is_admin(message.from_user.id):
-        await message.answer(await reports.build_daily())
+        await message.reply(await reports.build_daily())
     else:
-        await message.answer("Salom! Tayyor videolarni shu yerга tashlang — bot opisaniya va oblozhka so'raydi.")
+        await message.reply("Salom! Tayyor kontentни shu topikга tashlang — bot qabul qiladi.")
 
 
 @router.message(Command("hisobot"))
 async def cmd_report(message: Message):
     if _is_admin(message.from_user.id):
-        await message.answer(await reports.build_daily())
+        await message.reply(await reports.build_daily())
 
 
 @router.message(Command("id"))
