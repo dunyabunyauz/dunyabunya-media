@@ -74,4 +74,15 @@ async def ping():
 
 @app.get("/health")
 async def health():
-    return {"ok": True, "bot": _bot is not None, "post_times": config.POST_TIMES}
+    from app import telegram_bot
+    return {"ok": True, "bot": _bot is not None, "post_times": config.POST_TIMES,
+            "version": telegram_bot.VERSION,
+            "topics": {"video": config.TOPIC_VIDEO, "stories": config.TOPIC_STORIES,
+                       "carousel": config.TOPIC_CAROUSEL, "tools": config.TOPIC_TOOLS}}
+
+
+@app.get("/debug")
+async def debug():
+    """Bot oxirgi qaysi topiklardan xabar olganини ko'rsatadi (diagnostika)."""
+    from app import telegram_bot
+    return {"version": telegram_bot.VERSION, "recent": telegram_bot.recent_updates()}

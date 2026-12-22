@@ -18,7 +18,7 @@ try:
 except Exception:  # Pillow bo'lmasa, konvertsiz davom etadi
     Image = None
 
-from aiogram import Bot, Dispatcher, F, Router
+from aiogram import BaseMiddleware, Bot, Dispatcher, F, Router
 from aiogram.filters import Command, CommandStart, StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
@@ -30,6 +30,34 @@ from . import config, reports, storage, timeparse, userbot
 
 log = logging.getLogger("bot")
 router = Router()
+
+VERSION = "v8-debug"
+
+# Diagnostika: oxirgi kelgan xabarlar (bot qaysi topikdan oldi?)
+_recent: list[dict] = []
+
+
+class _LogMiddleware(BaseMiddleware):
+    async def __call__(self, handler, event, data):
+        try:
+            m = event
+            mtype = ("photo" if m.photo else "video" if m.video
+                     else "doc" if m.document else "text")
+            _recent.append({
+                "thread_id": m.message_thread_id,
+                "type": mtype,
+                "text": (m.text or m.caption or "")[:30],
+                "from": (m.from_user.id if m.from_user else None),
+            })
+            del _recent[:-25]
+            log.info("MSG thread=%s type=%s text=%r", m.message_thread_id, mtype, (m.text or "")[:30])
+        except Exception:
+            pass
+        return await handler(event, data)
+
+
+def recent_updates() -> list[dict]:
+    return list(_recent)
 
 TG_DOWNLOAD_LIMIT = 20 * 1024 * 1024
 COVER_LIMIT = 15 * 1024 * 1024
@@ -693,5 +721,6 @@ async def cmd_id(message: Message, bot: Bot):
 
 def build_dispatcher() -> Dispatcher:
     dp = Dispatcher(storage=MemoryStorage())
+    router.message.outer_middleware(_LogMiddleware())
     dp.include_router(router)
     return dp
